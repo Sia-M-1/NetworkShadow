@@ -39,14 +39,16 @@ namespace NetworkShadow
 
         // Первая кат-сцена (lvl0) — 7 кадров. Остальные — по 1, пока не заполним.
         private static int FrameCountFor(string scene)
-            => scene == "cutscene_0" ? 7 : 1;
+        => scene == "cutscene_0" ? 7 : scene == "cutscene_1" ? 4 : scene == "cutscene_2" ? 4 : 1;
 
-        // Имя ресурса собирается по алгоритму: scene{N}_lvl0, N = кадр + 1.
-        // Кадр 0 → scene1_lvl0, кадр 6 → scene7_lvl0.
         private Image GetFrame(int frame)
         {
-            string resourceName = "scene" + (frame + 1) + "_lvl0";
-            return (Image)Properties.Resources.ResourceManager.GetObject(resourceName);
+            string suffix = _scene == "cutscene_2" ? "_lvl2"
+                : _scene == "cutscene_1" ? "_lvl1"
+                : "_lvl0";
+            string resourceName = "scene" + (frame + 1) + suffix;
+            return (Image)Properties.Resources.ResourceManager.GetObject(resourceName)
+                ?? (Image)Properties.Resources.ResourceManager.GetObject("scene1_lvl0");
         }
 
         private void pictureBox1_Click(object sender, EventArgs e)
