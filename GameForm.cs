@@ -1,11 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Data;
 using System.Drawing;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.IO;
 
@@ -40,10 +37,14 @@ namespace NetworkShadow
         private bool _firewallPassed;
         private string _level4Screen = "start";
         private string _level4Prev = "start";
-        private int _node1PortsTries;  
         private List<string> _level5Vulns = new List<string>();
         private List<string> _level5Events = new List<string>();
         private int _level5Stage;
+        private int _level6Stage;                       // не счётчик попыток — этап (0 — журнал/IP/фрагменты/шаги, 1 — после «Записать данные» финал)
+        private bool _computerJournalDone, _recordDone;
+        private string _level6Screen = "start", _level6Prev = "start";
+        private List<string> _level6RecordSteps = new List<string>();   // текущий (перемешанный) порядок шагов
+        private bool _recordShuffled;                                  // перемешать один раз при входе, не при перепроверке
 
         // ---------- конструкторы ----------
         public GameForm() : this("Джуниор", 1) { }   // старый вызов не падает
@@ -460,6 +461,128 @@ namespace NetworkShadow
                         break;
                     }
                     break;
+                case 6:
+                    // экраны журнала/ip/фрагментов/шагов — текст/номера, ловятся ДО int-парсера (как пароль уровня 4)
+                    if (_level6Screen == "computer-journal" || _level6Screen == "node1-ips"
+                        || _level6Screen == "node2-fragments" || _level6Screen == "record-data")
+                    {
+                        if (_level6Screen == "computer-journal")
+                        {
+                            if (int.TryParse(raw, out int jn) && jn == LevelData.Level6JournalCorrectNumber)   // 3
+                            {
+                                _computerJournalDone = true; textBoxLog.AppendText(LevelData.Level6TextJournalDone + Environment.NewLine);
+                                _level6Screen = "computer"; PrintLevel6Menu();        // меню computer — [2] стал «Журнал записан»
+                            }
+                            else { textBoxLog.AppendText(LevelData.Level6TextJournalWrong + Environment.NewLine); }   // экран тот же, перепроверка
+                        }
+                        else if (_level6Screen == "node1-ips")
+                        {
+                            if (raw == LevelData.Level6Node1CorrectIp)                // "101.055.5.35" — текст, формат xxx.xxx.x.xx
+                            {
+                                _node1Open = true; textBoxLog.AppendText(LevelData.Level6TextNode1Done + Environment.NewLine);
+                                _level6Screen = "node1"; PrintLevel6Menu();           // node1: шлюз2 стал «доступно» (мидл) / у джуниора — «Записать данные» остаётся
+                            }
+                            else { textBoxLog.AppendText(LevelData.Level6TextNode1Wrong + Environment.NewLine); }
+                        }
+                        else if (_level6Screen == "node2-fragments")
+                        {
+                            if (int.TryParse(raw, out int fr) && fr == LevelData.Level6Node2CorrectIndex)   // 3 (номер строки)
+                            {
+                                _node2Open = true; textBoxLog.AppendText(LevelData.Level6TextNode2Done + Environment.NewLine);
+                                _level6Screen = "node2"; PrintLevel6Menu();           // node2: [2] стал «Записать данные»
+                            }
+                            else { textBoxLog.AppendText(LevelData.Level6TextNode2Wrong + Environment.NewLine); }
+                        }
+                        // record-data: ввод = номера ПОЗИЦИЙ перемешанного списка в порядке ЭТАЛОНА (4 1 2 3 — «какая позиция идёт первой…»).
+                        // Эталон — не константа {1,2,3,4}, а позиции перемешанных строк, упорядоченные по эталонному порядку шагов.
+                        else // record-data
+                        {
+                            var tokens = raw.Split(' ');
+                            var referenceSteps = Difficulty == "Мддл" ? LevelData.Level6RecordStepsMiddle : LevelData.Level6RecordStepsJunior;
+                            var correctOrder = Difficulty == "Мддл" ? LevelData.Level6RecordOrderMiddle : LevelData.Level6RecordOrderJunior; // {1,2,3,4}/{1,2,3} — номера ЭТАЛОННЫХ шагов (порядок)
+
+                            // 1) сколько позиций: 4 (мидл) / 3 (джуниор) — длина перемешанного списка
+                            if (tokens.Length != _level6RecordSteps.Count
+                                || !tokens.All(t => int.TryParse(t, out var _x) && _x >= 1 && _x <= _level6RecordSteps.Count))
+                            {
+                                textBoxLog.AppendText("Vvedi poryadok cherez probel (nomera pozitsiy 1.." + _level6RecordSteps.Count + ")." + Environment.NewLine);
+                                break;
+                            }
+
+                            // 2) эталон позиций: для каждого эталонного шага (в порядке correctOrder) найти его позицию в ТЕКУЩЕМ перемешанном списке
+                            var expectedPositions = new List<int>();
+                            foreach (var stepIndex in correctOrder)                       // 1,2,3,4 (мидл) / 1,2,3 (джуниор) — номера шагов в эталонном порядке
+                            {
+                                string stepText = referenceSteps[stepIndex - 1];          // эталонный текст шага (Level6RecordStepsMiddle[0] = «Вход со служебного…»)
+                                int posInShuffled = _level6RecordSteps.IndexOf(stepText); // позиция этой строки в перемешанном списке (1-based ниже)
+                                expectedPositions.Add(posInShuffled + 1);                 // 4 1 2 3 — «какая позиция перемешанного идёт первой»
+                            }
+
+                            // 3) ввод == expectedPositions (порядок позиций, не «1 2 3 4»)
+                            var entered = tokens.Select(int.Parse).ToList();
+                            if (entered.SequenceEqual(expectedPositions))
+                            {
+                                _recordDone = true;
+                                textBoxLog.AppendText(LevelData.Level6TextRecordDone + Environment.NewLine);
+                                HideGameUiForCutscene();
+                                using (var fin = new CutsceneForm("cutscene_6")) { fin.ShowDialog(this); }
+                                ShowGameUiAfterCutscene();
+                                Hide();
+                                new NetworkShadow().Show();
+                            }
+                            else
+                            {
+                                textBoxLog.AppendText(LevelData.Level6TextRecordWrong + Environment.NewLine);  // порядок НЕ сброшен — перепроверка
+                            }
+                        }
+                        break;   // не пускать в int-парсер ниже
+                    }
+
+                    int n6;
+                    if (!int.TryParse(raw, out n6) || n6 < 1) { textBoxLog.AppendText("Нужно ввести номерок из меню" + Environment.NewLine); break; }
+                    switch (_level6Screen)
+                    {
+                        case "start":
+                            if (n6 == 1) { _level6Prev = "start"; _level6Screen = "computer"; PrintLevel6Menu(); }
+                            else if (n6 == 2) { _level6Prev = "start"; _level6Screen = "node1"; PrintLevel6Menu(); }
+                            else if (n6 == 3 && Difficulty == "Мддл") { textBoxLog.AppendText(LevelData.Level6TextNode2Blocked + Environment.NewLine); PrintLevel6Menu(); }  // шлюз2 без node1Open — то же меню start
+                            else { textBoxLog.AppendText("Нужно ввести номерок из меню" + Environment.NewLine); }
+                            break;
+                        case "computer":
+                            if (n6 == 1) { _level6Screen = _level6Prev; PrintLevel6Menu(); }            
+                            else if (n6 == 2) { textBoxLog.AppendText(LevelData.Level6TextComputerJournalTask + Environment.NewLine); _level6Screen = "computer-journal"; PrintLevel6Menu(); }  // журнал (не пароль — таблица)
+                            else { textBoxLog.AppendText("Нужно ввести номерок из меню" + Environment.NewLine); }
+                            break;
+                        case "node1":
+                            if (Difficulty == "Мддл")
+                            {
+                                if (n6 == 1) { if (_node1Open) { _level6Prev = "node1"; _level6Screen = "node2"; PrintLevel6Menu(); } else { textBoxLog.AppendText(LevelData.Level6TextNode2Blocked + Environment.NewLine); PrintLevel6Menu(); } }
+                                else if (n6 == 2) { _level6Screen = _level6Prev; PrintLevel6Menu(); }      // назад (node1 → start)
+                                else if (n6 == 3) { textBoxLog.AppendText(LevelData.Level6TextNode1Intro + Environment.NewLine); _level6Screen = "node1-ips"; PrintLevel6Menu(); }  // таблица IP (не порты уровня 4)
+                                else { textBoxLog.AppendText("Нужно ввести номерок из меню" + Environment.NewLine); }
+                            }
+                            else
+                            {
+                                // джуниор: 1 назад, 2 открыть шлюз1 (→ таблица IP — та же, ввод адреса), 3 Записать данные (после компьютера и шлюза1 — флаги)
+                                if (n6 == 1) { _level6Screen = _level6Prev; PrintLevel6Menu(); }
+                                else if (n6 == 2) { _level6Screen = "node1-ips"; PrintLevel6Menu(); }
+                                else if (n6 == 3)
+                                {
+                                    if (_computerJournalDone && _node1Open) { _level6Screen = "record-data"; PrintLevel6Menu(); }   // «Записать данные» — перемешанные шаги
+                                    else { textBoxLog.AppendText(LevelData.Level4TextFirewallNoKey + Environment.NewLine); PrintLevel6Menu(); }
+                                }
+                                else { textBoxLog.AppendText("Нужно ввести номерок из меню" + Environment.NewLine); }
+                            }
+                            break;
+                        case "node2":   // только мидл
+                            if (n6 == 1) { _level6Screen = _level6Prev; PrintLevel6Menu(); }             // назад (node2 → node1 — prev)
+                            else if (n6 == 2 && !_node2Open) { _level6Screen = "node2-fragments"; PrintLevel6Menu(); }  // фрагменты
+                            else if (n6 == 2 && _node2Open) { _level6Screen = "record-data"; PrintLevel6Menu(); }   // «Записать данные» (после шлюза 2)
+                            else if (n6 == 3 && !_node2Open) { textBoxLog.AppendText(LevelData.Level6TextRecordBlocked + Environment.NewLine); PrintLevel6Menu(); }  // «Записать данные» заблокировано до шлюза 2 (мидл)
+                            else { textBoxLog.AppendText("Нужно ввести номерок из меню" + Environment.NewLine); }
+                            break;
+                    }
+                    break;
                     // case 2..7 — добавятся с уровнями. Парсер у каждого свой, но ввод один: Enter.
             }
         }
@@ -541,6 +664,9 @@ namespace NetworkShadow
                     break;
                 case 5:
                     LoadLevel5();
+                    break;
+                case 6:
+                    LoadLevel6();
                     break;
             }
         }
@@ -729,6 +855,127 @@ namespace NetworkShadow
             textBoxLog.AppendText(LevelData.Level5PortPrompt + Environment.NewLine);
         }
 
+        private void LoadLevel6()
+        {
+            // цвет: 6 — белый (граница уже в LoadLevel: level <= 4 ? BlueViolet : White)
+            _computerJournalDone = false; _node1Open = false; _node2Open = false; _recordDone = false;
+            _level6Screen = "start"; _level6Prev = "start";
+
+            textBoxThoughts.Text = LevelData.Level6Thought;   // кириллица (дай свою — заменишь)
+
+            textBoxLog.AppendText(Difficulty == "Мддл" ? LevelData.Level6MapMiddle : LevelData.Level6MapJunior
+                + Environment.NewLine);                       // карта ОДИН раз в начале (как уровень 4 — A)
+            PrintLevel6Menu();                                // старт-меню под картой (данные без принтера)
+        }
+
+        private void PrintLevel6Menu()
+        {
+            List<string> items;
+            switch (_level6Screen)
+            {
+                case "computer":
+                    items = _computerJournalDone
+                        ? LevelData.Level6MenuComputerDone               // [1] Назад / [2] Журнал записан  (принтера НЕТ)
+                        : LevelData.Level6MenuComputer;                  // [1] Назад / [2] Журнал действий
+                    break;
+                case "computer-journal":
+                    // печать таблицы журнала + задания + подсказки — НЕ меню-номера (как computer-password в уровне 4 — D)
+                    PrintLevel6JournalTable();
+                    return;
+                case "node1":
+                    items = Difficulty == "Мддл"
+                        ? (_node1Open ? LevelData.Level6MenuNode1Open : LevelData.Level6MenuNode1Middle)
+                        : (_node1Open ? LevelData.Level6MenuNode1OpenJunior : LevelData.Level6MenuNode1Junior);
+                    break;
+                case "node1-ips":
+                    PrintLevel6IpTable();      // большая таблица IP + задание + формат — не меню (D)
+                    return;
+                case "node2":                  // только мидл (джуниор недостижим — старт 2 пункта)
+                    items = _node2Open ? LevelData.Level6MenuNode2Open : LevelData.Level6MenuNode2Middle;
+                    break;
+                case "node2-fragments":
+                    PrintLevel6Fragments();    // 4 фрагмента с номерами + задание + «выбрать одно» — не меню (D)
+                    return;
+                case "record-data":            // «Записать данные» — бывший firewall
+                    PrintLevel6RecordSteps();  // шаги перемешаны + задание + «порядок числами через пробел» — не меню (D)
+                    return;
+                default:
+                    items = Difficulty == "Мддл" ? LevelData.Level6MenuStartMiddle : LevelData.Level6MenuStartJunior;
+                    break;
+            }
+            textBoxLog.AppendText(Environment.NewLine);
+            for (int i = 0; i < items.Count; i++) textBoxLog.AppendText((i + 1) + ") " + items[i] + Environment.NewLine);
+            textBoxLog.AppendText(Environment.NewLine);
+        }
+        private void PrintLevel6JournalTable()
+        {
+            textBoxLog.AppendText(LevelData.Level6TextComputerJournalTask + Environment.NewLine);   // «Так так так...что это тут у нас? Журнал действий...крайне подозрительное место..»
+            textBoxLog.AppendText(Environment.NewLine);
+
+            // таблица: слева время, справа событие, у каждого справа номер 1..3 (по порядку печати — ввод «номер события»)
+            textBoxLog.AppendText("Время     | Событие" + Environment.NewLine);
+            textBoxLog.AppendText("——————————————————————————————————————————————" + Environment.NewLine);
+            for (int i = 0; i < LevelData.Level6JournalRows.Count; i++)
+            {
+                var (time, ev) = LevelData.Level6JournalRows[i];
+                textBoxLog.AppendText(time + "  |  " + ev + "   [" + (i + 1) + "]" + Environment.NewLine);
+            }
+            textBoxLog.AppendText(Environment.NewLine);
+            textBoxLog.AppendText(LevelData.Level6TextComputerJournalPrompt + Environment.NewLine);   // «Надо записать его, выбрав только одно»
+            textBoxLog.AppendText("Vvedi nomer (1-3) i Enter." + Environment.NewLine);
+            textBoxLog.AppendText(Environment.NewLine);
+        }
+        private void PrintLevel6IpTable()
+        {
+            textBoxLog.AppendText(LevelData.Level6TextNode1Intro + Environment.NewLine);   // «Охохохо! Сколько тут адресов то..чтож..посмотрим какой из адресов тут пакостничал..»
+            textBoxLog.AppendText(Environment.NewLine);
+
+            textBoxLog.AppendText("IP-адрес        | Действие в сети" + Environment.NewLine);
+            textBoxLog.AppendText("————————————————————————————————————————————————————————————" + Environment.NewLine);
+            foreach (var (ip, action) in LevelData.Level6Node1IpRows)
+                textBoxLog.AppendText(ip + "  |  " + action + Environment.NewLine);
+            textBoxLog.AppendText(Environment.NewLine);
+
+            textBoxLog.AppendText(LevelData.Level6TextNode1Think + Environment.NewLine);   // «Чтож..я думаю, что злоумышленник пользовался ай пи...»
+            textBoxLog.AppendText(LevelData.Level6TextNode1Prompt + Environment.NewLine);  // «Ввести предполагаемый адрес в формате xxx.xxx.x.xx»
+            textBoxLog.AppendText(Environment.NewLine);
+        }
+        private void PrintLevel6Fragments()
+        {
+            textBoxLog.AppendText(LevelData.Level6TextNode2Intro + Environment.NewLine);   // «Чтож..я изучил всю страницу и нашёл несколько потенциально уязвимых мест…»
+            textBoxLog.AppendText(Environment.NewLine);
+
+            for (int i = 0; i < LevelData.Level6Node2Fragments.Count; i++)
+                textBoxLog.AppendText((i + 1) + ") " + LevelData.Level6Node2Fragments[i] + Environment.NewLine);
+            textBoxLog.AppendText(Environment.NewLine);
+
+            textBoxLog.AppendText(LevelData.Level6TextNode2Prompt + Environment.NewLine);  // «Надо только выбрать одно....»
+            textBoxLog.AppendText("Vvedi nomer (1-4) i Enter." + Environment.NewLine);
+            textBoxLog.AppendText(Environment.NewLine);
+        }
+        private void PrintLevel6RecordSteps()
+        {
+            textBoxLog.AppendText(LevelData.Level6TextRecordIntro + Environment.NewLine);   // «Кажется я понимаю как он зашёл..способ нехитрый...осталось собрать полную картину его действий...»
+            textBoxLog.AppendText(Environment.NewLine);
+
+            // шаги перемешаны ОДИН раз при входе на экран (не при каждой печати и не при перепроверке)
+            if (!_recordShuffled)
+            {
+                _level6RecordSteps = (Difficulty == "Мддл"
+                        ? LevelData.Level6RecordStepsMiddle
+                        : LevelData.Level6RecordStepsJunior)
+                    .OrderBy(_ => _rnd.Next()).ToList();
+                _recordShuffled = true;
+            }
+
+            for (int i = 0; i < _level6RecordSteps.Count; i++)
+                textBoxLog.AppendText((i + 1) + ") " + _level6RecordSteps[i] + Environment.NewLine);
+            textBoxLog.AppendText(Environment.NewLine);
+
+            textBoxLog.AppendText(LevelData.Level6TextRecordPrompt + Environment.NewLine);   // «Хм..я думаю правильный порядок такой....(числами через пробел)»
+            textBoxLog.AppendText("Vvedi poryadok cherez probel (naprimer: 1 2 3 4 / 1 2 3)." + Environment.NewLine);
+            textBoxLog.AppendText(Environment.NewLine);
+        }
 
         // ---------- стрелка: панель подтверждения (код из прошлого ответа, тут написан) ----------
         private void buttonBack_Click(object sender, EventArgs e)
@@ -1026,9 +1273,9 @@ namespace NetworkShadow
         "    var взломано = ________;\r\n" +
         "\r\n" +
         "    function проверитьВход() {\r\n" +
-        "      if (взломано === true) {\r\n" +
+        "      if (доступРазрешён === true) {\r\n" +
         "        document.getElementById('zabor').innerHTML =\r\n" +
-        "          '<h1>🔓 Кружало открыто</h1>' +\r\n" +
+        "          '<h1> Кружало открыто</h1>' +\r\n" +
         "          '<p>Ты вошёл в сеть. Защита снята.</p>' +\r\n" +
         "          '<p>Добро пожаловать в общий круг.</p>';\r\n" +
         "      } else {\r\n" +
@@ -1153,6 +1400,135 @@ namespace NetworkShadow
             "Верно. Восстановлено. Переход к заданию 6…";
         public static readonly string Level5PortPromptJunior =
             "Введи номер порта и номер события (1—3) через пробел";
+
+        public static readonly string Level6MapJunior =
+            "[karta seti]\r\n" +
+            "  [start]\r\n" +
+            "              [computer]\r\n" +
+            "  [shlyuz 1]                                    [Firewall]\r\n" +
+            "                                         [set']";
+        public static readonly string Level6MapMiddle =
+            "[karta seti]\r\n" +
+            "  [start]\r\n" +
+            "              [computer]\r\n" +
+            "  [shlyuz 1]          [shlyuz 2]                 [Firewall]\r\n" +
+            "                                         [set']";
+        public static readonly List<string> Level6MenuStartJunior = new List<string>
+        { "[1] Kompyuter", "[2] Shlyuz 1" };
+                public static readonly List<string> Level6MenuStartMiddle = new List<string>
+        { "[1] Kompyuter", "[2] Shlyuz 1", "[3] Shlyuz 2 (zablokirovano — snachala nuzhno proyti pervyj)" };
+
+        public static readonly List<(string Time, string EventText)> Level6JournalRows = new List<(string, string)>
+        {
+            ("13:07", "Сотрудник открыл почту с рабочего компьютера"),
+            ("15:03", "Работа с базой данных — отчёт за месяц"),
+            ("03:11", "Вход со служебного компьютера и скопирование файла с ключом доступа"),
+        };
+        public const int Level6JournalCorrectNumber = 3;   // 03:11 — вход со служебного и ключ
+        public static readonly List<(string Ip, string Action)> Level6Node1IpRows = new List<(string, string)>
+        {
+            ("101.055.5.35", "Попытка входа на порт 3306 (неудачно)"),
+            ("192.168.4.12", "Открытие страницы отчёта на внутреннем портале"),
+            ("10.0.0.8",     "Запрос служебного файла из общей папки"),
+            ("101.055.5.35", "Попытка входа на порт 3306 (неудачно)"),
+            ("172.16.9.44",  "Просмотр расписания на сайте"),
+            ("192.168.4.12", "Выход из почтового ящика"),
+            ("101.055.5.35", "Попытка входа на порт 3306 (неудачно)"),
+            ("10.0.0.8",     "Проверка статуса принтера на панели"),
+            ("172.16.9.44",  "Загрузка файла отчёта по ссылке"),
+            ("101.055.5.35", "Вход на порт 3306 — успешно"),
+            ("192.168.4.12", "Смена темы страницы входа"),
+            ("101.055.5.35", "Попытка входа на порт 3306 (неудачно)"),
+            ("172.16.9.44",  "Открытие раздела помощи"),
+            ("10.0.0.8",     "Запрос времени сервера"),
+            ("101.055.5.35", "Попытка входа на порт 3306 (неудачно)"),
+            ("172.16.9.44",  "Открытие раздела помощи"),
+            ("10.0.0.8",     "Запрос времени сервера"),
+            ("101.055.5.35", "Попытка входа на порт 3306 (удачно)"),
+        };
+        public static readonly string Level6Node1CorrectIp = "101.055.5.35";
+        // шаги «Записать данные» — печать в перемешанном порядке; эталон — порядок, не набор
+        public static readonly List<string> Level6Node2Fragments = new List<string> 
+        { 
+            " <p>Один ключ у вас есть — но он <span class=\"sekret\">false</span>.</p>", 
+            " if (доступРазрешён === true) {", " var взломано = true;", 
+            " '<p>Добро пожаловать в общий круг.</p>';", 
+        }; 
+        public const int Level6Node2CorrectIndex = 3; // ввод номера строки — 3 (твой ответ «Да» на «номер 3») 
+        // «Записать данные» (бывший firewall) — шаги (печать перемешивается; эталон — порядок)
+        public static readonly List<string> Level6RecordStepsMiddle = new List<string>
+        {
+            "Вход со служебного компьютера и скопирование файла с ключом доступа",
+            "Вход через незащищённую базу данных",
+            "Проникновение через дыру в коде страницы",
+            "Обход FireWall с помощью полученного ключа доступа",
+        };
+        public static readonly List<string> Level6RecordStepsJunior = new List<string>
+        {
+            "Вход со служебного компьютера и скопирование файла с ключом доступа",
+            "Вход через незащищённую базу данных",
+            "Обход FireWall с помощью полученного ключа доступа",
+        };
+        // эталон порядка — последовательность (не SetEquals): мидл 1 2 3 4, джуниор 1 2 3 (без «дыры в коде»)
+        public static readonly List<int> Level6RecordOrderMiddle = new List<int> { 1, 2, 3, 4 };
+        public static readonly List<int> Level6RecordOrderJunior = new List<int> { 1, 2, 3 };
+        // журнал компьютера
+        public static readonly string Level6TextComputerJournalTask =
+            "Так так так...что это тут у нас? Журнал действий...кажется тут есть крайне подозрительное место..";
+        public static readonly string Level6TextComputerJournalPrompt =
+            "Надо записать его, выбрав только одно";   // ввод числа
+        public static readonly string Level6TextJournalWrong = "Кажется, не то место...";
+        public static readonly string Level6TextJournalDone = "Запись внесена в отчёт.";
+
+        // шлюз 1
+        public static readonly string Level6TextNode1Intro =
+            "Охохохо! Сколько тут адресов то..чтож..посмотрим какой из адресов тут пакостничал..";
+        public static readonly string Level6TextNode1Think =
+            "Чтож..я думаю, что злоумышленник пользовался ай пи...";
+        public static readonly string Level6TextNode1Prompt =
+            "Ввести предполагаемый адрес в формате xxx.xxx.x.xx";
+        public static readonly string Level6TextNode1Wrong = "Кажется, не тот адрес...";
+        public static readonly string Level6TextNode1Done = "Первый шлюз пройден.";
+
+        // шлюз 2 (мидл)
+        public static readonly string Level6TextNode2Intro =
+            "Чтож..я изучил всю страницу и нашёл несколько потенциально уязвимых мест, где он мог бы пройти..только надо выбрать...";
+        public static readonly string Level6TextNode2Prompt = "Надо только выбрать одно....";
+        public static readonly string Level6TextNode2Wrong = "Кажется, не это место...";
+        public static readonly string Level6TextNode2Done = "Второй шлюз пройден.";
+        public static readonly string Level6TextNode2Blocked = "Сначала нужно открыть первый шлюз, пока второй недоступен."; // «шлюз2 заблокирован до шлюза1» — текст node1/start (в case 6 зовётся в node1 n6==1 false и start n6==3 мидл)
+
+        // «Записать данные»
+        public static readonly string Level6TextRecordIntro =
+            "Кажется я понимаю как он зашёл..способ нехитрый...осталось собрать полную картину его действий...";
+        public static readonly string Level6TextRecordPrompt =
+            "Хм..я думаю правильный порядок такой....(числами через пробел)";
+        public static readonly string Level6TextRecordWrong = "Кажется, порядок нарушен.";   // порядок не сброшен — перепроверка
+        public static readonly string Level6TextRecordDone = "Данные внесены в отчёт.";
+        public static readonly string Level6TextRecordBlocked = "Пока недоступно — сначала открой шлюз 2."; // node2 пункт 3 до открытия (мидл)
+
+        // мысль уровня 6 (дай свою — не выдумываю; пока заглушка кириллицей, заменишь строкой)
+        public static readonly string Level6Thought =
+            "Мысль уровня 6: журнал, адреса, страница, порядок — собрать картину.";
+        public static readonly List<string> Level6MenuComputer = new List<string>
+        { "[1] Vernutsya nazad", "[2] Zhurnal deystviy" };
+        public static readonly List<string> Level6MenuComputerDone = new List<string>
+        { "[1] Vernutsya nazad", "[2] Zhurnal (zapisano)" };
+
+        public static readonly List<string> Level6MenuNode1Middle = new List<string>
+        { "[1] Shlyuz 2 (zablokirovano — snachala nuzhno proyti pervyj)", "[2] Vernutsya nazad", "[3] Otkryt shlyuz 1" };
+        public static readonly List<string> Level6MenuNode1Open = new List<string>
+        { "[1] Shlyuz 2 (dostupno)", "[2] Vernutsya nazad" };
+    
+        public static readonly List<string> Level6MenuNode1Junior = new List<string>
+        { "[1] Vernutsya nazad", "[2] Otkryt shlyuz 1", "[3] Zapisat dannye" };   // джуниор: сразу «Записать данные»
+        public static readonly List<string> Level6MenuNode1OpenJunior = new List<string>
+        { "[1] Vernutsya nazad", "[2] Shlyuz 1 (otkryt)", "[3] Zapisat dannye" };
+    
+        public static readonly List<string> Level6MenuNode2Middle = new List<string>
+        { "[1] Vernutsya nazad", "[2] Otkryt shlyuz 2", "[3] Zapisat dannye (zablokirovano — snachala otkryt shlyuz 2)" };
+        public static readonly List<string> Level6MenuNode2Open = new List<string>
+        { "[1] Vernutsya nazad", "[2] Zapisat dannye" };
     }
 
     // ---------- сохранения: 3 файла, «первый свободный → слот 1», без даты ----------
