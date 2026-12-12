@@ -40,7 +40,10 @@ namespace NetworkShadow
         private bool _firewallPassed;
         private string _level4Screen = "start";
         private string _level4Prev = "start";
-        private int _node1PortsTries;   // не счётчик-сброс — «повторная попытка выбора» того же списка — не «3 попытки» — просто счётчик показов списка портов (не сброс уровня — таймера нет — C — без сброса — счётчик не обязателен — не «4 проверки» — можно без него — не добавляй «попытки» — не «счётчик сброса» — `_node1PortsTries` не нужен — не вставляй — флаги + экран — не счётчик — D — «повторная попытка» = тот же список — `_level4Screen="node1-ports"` — без счётчика — не добавляй `_node1PortsTries` — 7 полей выше минус счётчик = 6 полей + экран + prev — 8 полей — без счётчика попыток — «повторная попытка» = экран node1-ports не меняется — не «счётчик» — не «уровень 2 4 проверки» — не счётчик — флаги).
+        private int _node1PortsTries;  
+        private List<string> _level5Vulns = new List<string>();
+        private List<string> _level5Events = new List<string>();
+        private int _level5Stage;
 
         // ---------- конструкторы ----------
         public GameForm() : this("Джуниор", 1) { }   // старый вызов не падает
@@ -273,7 +276,6 @@ namespace NetworkShadow
                         PrintLevel4Menu();     // при успехе — меню computer/node2 (флаги уже стоят); при провале — та же подсказка пароля
                         break;                 // НЕ пускать ввод в int-парсер ниже
                     }
-
                     int n4;
                     if (!int.TryParse(raw, out n4) || n4 < 1) { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); break; }
                     switch (_level4Screen)
@@ -365,6 +367,99 @@ namespace NetworkShadow
                             break;
                     }
                     break;
+                case 5:
+                        // этап 0: перестановка (три токена). этап 1: после полной раскладки — ввод порта 3306.
+                        if (_level5Stage == 1)
+                {
+                    if (raw == LevelData.Level5CorrectPort.ToString())   // "3306"
+                    {
+                        textBoxLog.AppendText(LevelData.Level5Done + Environment.NewLine);
+                        OnLevelPassed();                                  // cutscene_5 → уровень 6
+                    }
+                    else
+                    {
+                        textBoxLog.AppendText(LevelData.Level5PortWrong + Environment.NewLine);
+                        // порт не «сброс раскладки» — раскладка остаётся (перепроверка), просто неверный порт
+                    }
+                    break;
+                }
+
+                    // этап 0: перестановка. ФОРМАТ ПО СЛОЖНОСТИ: мидл — 3 токена (порт + первое слово + номер события),
+                    // джуниор — 2 токена (порт + номер события), у джуниора столбца уязвимостей нет — второго токена нет.
+                    if (_level5Stage == 0)
+                    {
+                        var tokens5 = raw.Split(' ');
+
+                        if (Difficulty == "Мддл")
+                        {
+                            // мидл: порт + первое слово уязвимости + номер события (1..3)
+                            if (tokens5.Length != 3
+                                || !LevelData.Level5RowByPort.ContainsKey(tokens5[0])
+                                || !LevelData.Level5VulnByFirstWord.ContainsKey(tokens5[1])
+                                || !int.TryParse(tokens5[2], out int evNumM) || evNumM < 1 || evNumM > 3)
+                            {
+                                textBoxLog.AppendText(LevelData.Level5PortPrompt + Environment.NewLine);
+                                break;
+                            }
+                            int anchorRowM = LevelData.Level5RowByPort[tokens5[0]];
+
+                            string targetVuln = LevelData.Level5VulnByFirstWord[tokens5[1]];
+                            int fromIdx = _level5Vulns.IndexOf(targetVuln);
+                            if (fromIdx >= 0 && fromIdx != anchorRowM)
+                            {
+                                string tmp = _level5Vulns[anchorRowM];
+                                _level5Vulns[anchorRowM] = _level5Vulns[fromIdx];
+                                _level5Vulns[fromIdx] = tmp;
+                            }
+
+                            int evIdxM = evNumM - 1;
+                            if (evIdxM >= 0 && evIdxM < _level5Events.Count && evIdxM != anchorRowM)
+                            {
+                                string tmpE = _level5Events[anchorRowM];
+                                _level5Events[anchorRowM] = _level5Events[evIdxM];
+                                _level5Events[evIdxM] = tmpE;
+                            }
+                        }
+                        else
+                        {
+                            // джуниор: порт + номер события (1..3). «Первое слово» не вводится — столбца уязвимостей нет.
+                            if (tokens5.Length != 2
+                                || !LevelData.Level5RowByPort.ContainsKey(tokens5[0])
+                                || !int.TryParse(tokens5[1], out int evNumJ) || evNumJ < 1 || evNumJ > 3)
+                            {
+                                textBoxLog.AppendText(LevelData.Level5PortPromptJunior + Environment.NewLine);
+                                break;
+                            }
+                            int anchorRowJ = LevelData.Level5RowByPort[tokens5[0]];
+
+                            // уязвимостей у джуниора нет — ничего не двигаем в _level5Vulns (он и не печатается, и не перемешан)
+
+                            int evIdxJ = evNumJ - 1;
+                            if (evIdxJ >= 0 && evIdxJ < _level5Events.Count && evIdxJ != anchorRowJ)
+                            {
+                                string tmpE = _level5Events[anchorRowJ];
+                                _level5Events[anchorRowJ] = _level5Events[evIdxJ];
+                                _level5Events[evIdxJ] = tmpE;
+                            }
+                        }
+
+                        PrintLevel5Table();   // перепечатка после обмена — раскладка не сбрасывается, просто новый вид
+
+                        // проверка ВСЕЙ раскладки (не «порт угадан»): мидл — порядок уязвимостей И событий; джуниор — только событий
+                        bool vulnsOk = Difficulty != "Мддл" || _level5Vulns.SequenceEqual(LevelData.Level5VulnOrderMiddle);
+                        bool eventsOk = _level5Events.SequenceEqual(LevelData.Level5EventOrder);
+                        if (vulnsOk && eventsOk)
+                        {
+                            _level5Stage = 1;
+                            textBoxLog.AppendText(LevelData.Level5PortAsk + Environment.NewLine);
+                        }
+                        else
+                        {
+                            textBoxLog.AppendText(LevelData.Level5CheckFail + Environment.NewLine);
+                        }
+                        break;
+                    }
+                    break;
                     // case 2..7 — добавятся с уровнями. Парсер у каждого свой, но ввод один: Enter.
             }
         }
@@ -425,7 +520,7 @@ namespace NetworkShadow
 
             // цвет по СЮЖЕТУ (граница 1-4 / 5-7), не по сложности.
             // ДО печати текста: ForeColor действует на весь текст контрола.
-            Color c = level <= 4 ? Color.BlueViolet : Color.LightBlue;
+            Color c = level <= 4 ? Color.BlueViolet : Color.White;
             textBoxThoughts.ForeColor = c;
             textBoxLog.ForeColor = c;
             textBoxInput.ForeColor = c;
@@ -443,6 +538,9 @@ namespace NetworkShadow
                     break;
                 case 4:
                     LoadLevel4();
+                    break;
+                case 5:
+                    LoadLevel5();
                     break;
             }
         }
@@ -587,6 +685,48 @@ namespace NetworkShadow
             for (int i = 0; i < items.Count; i++) textBoxLog.AppendText((i + 1) + ") " + items[i] + Environment.NewLine);
             // «назад» в списке — пункт с номером (items содержит «[1] Vernutsya nazad» в данных — печать номера 1 — не «печатать назад отдельно» — данные содержат пункт назад — не «+1 пункт» — данные — не case 4 — E — список данных с «назад» — не «всегда пункт назад в конце» — данные)
             textBoxLog.AppendText(Environment.NewLine);
+        }
+        private void LoadLevel5()
+        {
+            // цвет: 5 — белый (граница уже в LoadLevel: level <= 4 ? BlueViolet : White)
+            _level5Vulns = Difficulty == "Мддл"
+                ? LevelData.Level5VulnsMiddle.OrderBy(_ => _rnd.Next()).ToList()   // перемешано ВНУТРИ столбца уязвимостей
+                : new List<string>(LevelData.Level5VulnOrderMiddle);               // джуниор: уязвимости ДАНЫ правильно (не печатаются, но эталон тот же)
+            _level5Events = LevelData.Level5Events.OrderBy(_ => _rnd.Next()).ToList(); // перемешано ВНУТРИ столбца событий (обе сложности)
+
+            textBoxThoughts.Text = LevelData.Level5Thought;   // кириллица, один раз, не очищается
+
+            PrintLevel5Table();                                // таблица один раз в начале (не при каждом вводе — перепечатка после обмена ниже)
+        }
+
+        private void PrintLevel5Table()
+        {
+            textBoxLog.AppendText(LevelData.Level5TaskLine + Environment.NewLine);   // «Надо бы восстановить все его действия...»
+            textBoxLog.AppendText(Environment.NewLine);
+
+            // шапка
+            if (Difficulty == "Мддл")
+                textBoxLog.AppendText("Скан портов            |      Уязвимости              |             Событие" + Environment.NewLine);
+            else
+                textBoxLog.AppendText("Скан портов            |             Событие" + Environment.NewLine);
+            textBoxLog.AppendText("————————————————————————————————————————————————————————————————————————" + Environment.NewLine);
+
+            var vulns = _level5Vulns;          // текущий (перемешанный) порядок уязвимостей
+            var events = _level5Events;        // текущий порядок событий
+            for (int i = 0; i < LevelData.Level5TimePortRows.Count; i++)
+            {
+                var (time, port) = LevelData.Level5TimePortRows[i];
+                string line;
+                if (Difficulty == "Мддл")
+                    line = time + "  " + port + "  |  " + (i < vulns.Count ? vulns[i] : "") + "  |  " + (i < events.Count ? events[i] : "");
+                else
+                    line = time + "  " + port + "  |  " + (i < events.Count ? events[i] : "");   // джуниор: без столбца уязвимостей
+                textBoxLog.AppendText(line + Environment.NewLine);
+                // номера строк для «номер события» — печатаем слева у событий (для джуниора и мидла одинаково)
+                // (ввод «номер события» = 1..3 по порядку печати событий — см. case 5)
+            }
+            textBoxLog.AppendText(Environment.NewLine + LevelData.Level5HowToLine + Environment.NewLine);
+            textBoxLog.AppendText(LevelData.Level5PortPrompt + Environment.NewLine);
         }
 
 
@@ -908,11 +1048,111 @@ namespace NetworkShadow
             "Hm..kazhetsya, chtoby proyti cherez FireWall mne nuzhen klyuch...Vozmozhno ya smogu najti ego na kompyutere, kotoryj podklyuchen k seti...";
         public static readonly string Level4TextFirewallKey = "Dostup byl poluchen blagodarya klyuchu!";
         public static readonly string Level4TextFirewallBlocked = "Poka nedostupno — snachala nuzhno otkryt shlyuz 2.";
-        public static readonly string Level4TextFirewallReadyMenu = "[1] Vernutsya nazad";
+        public static readonly string Level4TextFirewallReadyMenu = "[1] Вернуться назад";
         public const string Level4ComputerPassword = "cats1983";
         public const string Level4Node2Password = "true";   // заглушка — «не помню загадку» — не выдумываю
-        public static readonly string Level4TextLastRidgeMenu = "[1] Vernutsya nazad\r\n[2] Proyti poslednij rubezh";
+        public static readonly string Level4TextLastRidgeMenu = "[1] Вернуться назад\r\n[2] Пройти последний рубеж...";
+        // Уровень 5 — Match. Мидл: 3 столбца (порт-якорь / уязвимости / события), 6 плиток (3+3), перемешаны ВНУТРИ своего столбца.
+        // Джуниор: столбца уязвимостей нет (дан правильным), перемешаны только события (3 плитки).
+        // Эталон — порядок строк по столбцам (твой правильный порядок). Не «порт угадан» — вся раскладка.
+        // Ввод (после твоего уточнения п.2): обмен строк. Проверка — SetEquals-подобно по текстам ячеек столбца, порядок+текст.
+        // После полного совпадения — запрос порта 3306 (эталон Level5CorrectPort = 3306, переиспользование уровня 2).
 
+        public static readonly List<(string Time, string Port)> Level5TimePortRows = new List<(string, string)>
+        {
+            ("02:41", "Скан порта 21 (FTP)"),
+            ("02:44", "Скан порта 3306 (MySQL)"),
+            ("02:58", "Скан порта 22 (SSH)"),
+        };
+
+        // мидл — уязвимости (правильный порядок; показ — перемешан внутри столбца)
+        public static readonly List<string> Level5VulnsMiddle = new List<string>
+        {
+            "Служба передачи файлов, пароль можно подобрать",
+            "База данных доступна из Интернета",
+            "Удаленное управление компьютером, старая версия",
+        };
+
+        // события (правильный порядок; показ — перемешан внутри столбца, у обеих сложностей)
+        public static readonly List<string> Level5Events = new List<string>
+        {
+            "Попытка входа в FTP, неудачно",
+            "27 неудачных попыток входа через незарегистрированный IP и 28 успешная",
+            "Попытка входа в SSH под чужой учетной записью, неудачно",
+        };
+
+        // якорь-строка → эталон уязвимости/события ПО ПОРТУ (для проверки раскладки, не для ввода «угадай порт»)
+        public static readonly Dictionary<string, string> Level5VulnByPortMiddle = new Dictionary<string, string>
+        {
+            ["21"] = "Служба передачи файлов, пароль можно подобрать",
+            ["3306"] = "База данных доступна из Интернета",
+            ["22"] = "Удаленное управление компьютером, старая версия",
+        };
+        public static readonly Dictionary<string, string> Level5EventByPort = new Dictionary<string, string>
+        {
+            ["21"] = "Попытка входа в FTP, неудачно",
+            ["3306"] = "27 неудачных попыток входа через незарегистрированный IP и 28 успешная",
+            ["22"] = "Попытка входа в SSH под чужой учетной записью, неудачно",
+        };
+
+        public static readonly int Level5CorrectPort = 3306;   // «вспомнить, что находил за первого» — уровень 2
+        public static readonly string Level5Thought =
+            "Что ж..кажется у меня тут нашлись записи и даже с временем...значит осталось понять чем он тут занимался и через какой порт зашел...";
+        public static readonly string Level5TaskLine =
+            "Надо бы восстановить все его действия...";
+        public static readonly string Level5HowToLine =
+            "Для восстановления событий ввести номер порта и первое слово из уязвимостей (Служба/База/Удаленное) и номер события (лучше присвоить им номера, так будет проще) через пробел";
+        // эталон ПРАВИЛЬНОГО порядка (твой порядок — пользователь НЕ видит его сразу; показ перемешан внутри столбца)
+        // проверка — SetEquals-подобно: текущий список уязвимостей/должен совпасть с эталонным ПО ПОРЯДКУ+ТЕКСТУ, не «порт угадан»
+        public static readonly List<string> Level5VulnOrderMiddle = new List<string>
+        {
+            "Служба передачи файлов, пароль можно подобрать",
+            "База данных доступна из Интернета",
+            "Удаленное управление компьютером, старая версия",
+        };
+        public static readonly List<string> Level5EventOrder = new List<string>
+        {
+            "Попытка входа в FTP, неудачно",
+            "27 неудачных попыток входа через незарегистрированный IP и 28 успешная",
+            "Попытка входа в SSH под чужой учетной записью, неудачно",
+        };
+
+        // «первое слово» → эталонная строка уязвимости (ярлык для ввода, не номер строки)
+        public static readonly Dictionary<string, string> Level5VulnByFirstWord = new Dictionary<string, string>
+        {
+            ["Служба"] = "Служба передачи файлов, пароль можно подобрать",
+            ["База"] = "База данных доступна из Интернета",
+            ["Удаленное"] = "Удаленное управление компьютером, старая версия",
+        };
+
+        // номер события (1..3) → эталонная строка события
+        public static readonly Dictionary<int, string> Level5EventByNumber = new Dictionary<int, string>
+        {
+            [1] = "Попытка входа в FTP, неудачно",
+            [2] = "27 неудачных попыток входа через незарегистрированный IP и 28 успешная",
+            [3] = "Попытка входа в SSH под чужой учетной записью, неудачно",
+        };
+
+        // порт → номер строки-якоря (0-based индекс), порт НЕ двигается
+        public static readonly Dictionary<string, int> Level5RowByPort = new Dictionary<string, int>
+        {
+            ["21"] = 0,
+            ["3306"] = 1,
+            ["22"] = 2,
+        };
+
+        public static readonly string Level5PortPrompt =
+            "Введи номер порта, первое слово из уязвимостей (Служба/База/Удаленное) и номер события через пробел";
+        public static readonly string Level5CheckFail =
+            "Кажется, раскладка ещё не та. Попробуй поставить всё на свои места.";
+        public static readonly string Level5PortAsk =
+            "Теперь введи порт, через который он вошёл (3306).";
+        public static readonly string Level5PortWrong =
+            "Кажется, не тот порт. Вспомни, что находил за первого.";
+        public static readonly string Level5Done =
+            "Верно. Восстановлено. Переход к заданию 6…";
+        public static readonly string Level5PortPromptJunior =
+            "Введи номер порта и номер события (1—3) через пробел";
     }
 
     // ---------- сохранения: 3 файла, «первый свободный → слот 1», без даты ----------
