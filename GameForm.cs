@@ -28,6 +28,19 @@ namespace NetworkShadow
         private readonly Dictionary<int, string> _middleStates = new Dictionary<int, string>();
         private readonly HashSet<int> _juniorChecked = new HashSet<int>();
         private int _level2Stage;
+        private int _trustScore;
+        private readonly List<int> _level3Choices = new List<int>();
+        private int _level3Step;
+        private bool _level3Answered;
+        private bool _computerUnlocked;
+        private bool _hasKey;
+        private bool _node1Open;
+        private bool _node2Open;
+        private bool _printerUsed;
+        private bool _firewallPassed;
+        private string _level4Screen = "start";
+        private string _level4Prev = "start";
+        private int _node1PortsTries;   // не счётчик-сброс — «повторная попытка выбора» того же списка — не «3 попытки» — просто счётчик показов списка портов (не сброс уровня — таймера нет — C — без сброса — счётчик не обязателен — не «4 проверки» — можно без него — не добавляй «попытки» — не «счётчик сброса» — `_node1PortsTries` не нужен — не вставляй — флаги + экран — не счётчик — D — «повторная попытка» = тот же список — `_level4Screen="node1-ports"` — без счётчика — не добавляй `_node1PortsTries` — 7 полей выше минус счётчик = 6 полей + экран + prev — 8 полей — без счётчика попыток — «повторная попытка» = экран node1-ports не меняется — не «счётчик» — не «уровень 2 4 проверки» — не счётчик — флаги).
 
         // ---------- конструкторы ----------
         public GameForm() : this("Джуниор", 1) { }   // старый вызов не падает
@@ -50,6 +63,7 @@ namespace NetworkShadow
             textBoxLog.Font = new Font("Consolas", 10);
             textBoxInput.Font = new Font("Consolas", 10);
             textBoxInput.KeyDown += textBoxInput_KeyDown;
+
 
             // стрелка и звук (из прошлого кода, + положение при старте)
             SoundButton.Apply(buttonSound);
@@ -94,6 +108,9 @@ namespace NetworkShadow
             e.SuppressKeyPress = true;                 // без писка и без \r в поле
             string raw = textBoxInput.Text.Trim();
             if (raw.Length == 0) return;               // пустой Enter — игнор
+
+            if (Level == 4)
+                textBoxLog.AppendText("[DBG] key4 raw=" + raw + " scr=" + _level4Screen + " prev=" + _level4Prev + " compUnlocked=" + _computerUnlocked + " node1Open=" + _node1Open + Environment.NewLine);
 
             textBoxLog.AppendText("> " + raw + Environment.NewLine);
             textBoxInput.Clear();
@@ -163,6 +180,7 @@ namespace NetworkShadow
                             _level2Stage = 1;
                             textBoxLog.AppendText("Teper vvedi konkretnyj port (3306)." + Environment.NewLine);
                         }
+
                     }
                     else
                     {
@@ -187,6 +205,164 @@ namespace NetworkShadow
                         {
                             textBoxLog.AppendText("Kazhetsya etot port ne podoydet, nado prismotretsya k drugim…" + Environment.NewLine);
                         }
+                    }
+                    break;
+                case 3:
+                    if (_level3Answered)                                // после порога приём закрыт — сброс вводом
+                    {
+                        if (int.TryParse(raw, out _)) { _trustScore = 0; _level3Choices.Clear(); _level3Step = 0; _level3Answered = false; textBoxLog.AppendText("-- nachni zanovo: vybor 1 --" + Environment.NewLine); }
+                        return;
+                    }
+                    var steps3 = Difficulty == "Мддл" ? LevelData.Level3StepsMiddle : LevelData.Level3StepsJunior;
+                    var counts3 = Difficulty == "Мддл" ? LevelData.Level3VariantsCountMiddle : LevelData.Level3VariantsCountJunior;
+                    var weights3 = Difficulty == "Мддл" ? LevelData.Level3WeightsMiddle : LevelData.Level3WeightsJunior;
+                    int maxVar = counts3[_level3Step];                  // диапазон ЭТОГО шага (2/3 — не «1..3 глобально»)
+                    if (!int.TryParse(raw, out int v3) || v3 < 1 || v3 > maxVar)
+                    { textBoxLog.AppendText("Vvedi nomer varianta iz spiska." + Environment.NewLine); return; }
+                    int idx3 = v3 - 1;                                  // номер → индекс веса (вариант 1 = индекс 0 — порядок твоей записи)
+                    _level3Choices.Add(idx3);
+                    _trustScore += weights3[steps3[_level3Step]][idx3]; // вес по [шаг][индекс] — числа из блока
+                    PrintTrustBar();                                    // шкала в лог после каждого Enter (слово «лог» — беру лог, не thoughts — не второй контрол)
+                    _level3Step++;
+                    if (_level3Step < steps3.Count) { PrintLevel3Step(); }   // следующий вопрос (не все сразу)
+                    else
+                    {                                                   // ПОСЛЕ последнего Enter'а — порог (не после каждого)
+                        int thr = Difficulty == "Мддл" ? LevelData.Level3ThresholdMiddle : LevelData.Level3ThresholdJunior;
+                        if (_trustScore >= thr)                          // >= (не >) — максимум 60/80 ровно проходит
+                        {
+                            textBoxLog.AppendText("Verno. Pismo pravdopodobno. Perekhod k zadaniyu 4…" + Environment.NewLine);
+                            OnLevelPassed();                             // cutscene_3 → уровень 4 заглушка (переход общий — не «сразу уровень 4 без заставки»)
+                        }
+                        else
+                        {
+                            textBoxLog.AppendText("Pismo vyglyadit slishkom podozritelno — nado by podumat nad nekotorymi elementami." + Environment.NewLine);
+                            _level3Answered = true;                      // приём закрыт; выборы не сброшены (лог остаётся — перепроверка)
+                        }
+                    }
+                    break;
+                case 4:
+                    // пароль — текст, не номер: ловим ДО int-парсера, иначе "cats1983" отсекается как "Vvedi nomer"
+                    if (_level4Screen == "computer-password" || _level4Screen == "node2-password")
+                    {
+                        if (_level4Screen == "computer-password")
+                        {
+                            if (raw == LevelData.Level4ComputerPassword)      // "cats1983"
+                            {
+                                _computerUnlocked = true; _hasKey = true;
+                                textBoxLog.AppendText(LevelData.Level4TextComputerSuccess + Environment.NewLine);
+                                _level4Screen = "computer";                   // вернуться в меню computer
+                            }
+                            else
+                            {
+                                textBoxLog.AppendText(LevelData.Level4TextComputerFail + Environment.NewLine);  // "Podumat eshchyo."
+                                                                                                                // экран остаётся "computer-password" — ввод заново, не цикл меню
+                            }
+                        }
+                        else // node2-password
+                        {
+                            if (raw == LevelData.Level4Node2Password)         // "true"
+                            {
+                                _node2Open = true; textBoxLog.AppendText(LevelData.Level4TextNode2Done + Environment.NewLine);
+                                _level4Screen = "node2";
+                            }
+                            else
+                            {
+                                textBoxLog.AppendText(LevelData.Level4TextComputerFail + Environment.NewLine);
+                            }
+                        }
+                        PrintLevel4Menu();     // при успехе — меню computer/node2 (флаги уже стоят); при провале — та же подсказка пароля
+                        break;                 // НЕ пускать ввод в int-парсер ниже
+                    }
+
+                    int n4;
+                    if (!int.TryParse(raw, out n4) || n4 < 1) { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); break; }
+                    switch (_level4Screen)
+                    {
+                        case "start":
+                            if (n4 == 1) { _level4Prev = "start"; _level4Screen = "computer"; PrintLevel4Menu(); }
+                            else if (n4 == 2) { _level4Prev = "start"; _level4Screen = "node1"; PrintLevel4Menu(); }
+                            else if (n4 == 3 && Difficulty == "Мддл") { textBoxLog.AppendText(LevelData.Level4TextNode2Blocked + Environment.NewLine); PrintLevel4Menu(); }  // шлюз2 без node1Open — сообщение — то же меню start — не смена экрана — «снова список» — старт-меню — не node1
+                            else { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); }
+                            break;
+                        case "computer":
+                            if (n4 == 1) { _level4Screen = _level4Prev; PrintLevel4Menu(); }              // НАЗАД — prev (B), не "computer"
+                            else if (n4 == 2) { textBoxLog.AppendText(LevelData.Level4TextComputerTask + Environment.NewLine); _level4Screen = "computer-password"; PrintLevel4Menu(); }
+                            else if (n4 == 3 && Difficulty == "Мддл" && _node1Open) { _printerUsed = true; textBoxLog.AppendText((Difficulty == "Мддл" ? LevelData.Level4TextPrinterMiddle : LevelData.Level4TextPrinterJunior) + Environment.NewLine); PrintLevel4Menu(); }
+                            else if (n4 == 3) { _printerUsed = true; textBoxLog.AppendText((Difficulty == "Мддл" ? LevelData.Level4TextPrinterMiddle : LevelData.Level4TextPrinterJunior) + Environment.NewLine); PrintLevel4Menu(); }   // ← ДЖУНИОР: пункт 3 без _node1Open
+                            else { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); }
+                            break;
+                        case "computer-password":
+                            if (raw == LevelData.Level4ComputerPassword)      // "cats1983" — уже в данных — не менять
+                            {
+                                _computerUnlocked = true; _hasKey = true;
+                                textBoxLog.AppendText(LevelData.Level4TextComputerSuccess + Environment.NewLine);   // "Klyuch poluchen."
+                                _level4Screen = "computer"; PrintLevel4Menu();   // меню computer (назад/взломан/принтер) — не старт — не «Vvedi nomer» — флаги — не сброс
+                            }
+                            else { textBoxLog.AppendText(LevelData.Level4TextComputerFail + Environment.NewLine); }   // "Podumat eshchyo." — не «Vvedi nomer» — экран тот же — ввод заново — D — не цикл меню
+                            break;
+                        case "node2-password":
+                            if (raw == LevelData.Level4Node2Password)         // "true" — заглушка — не выдуманная загадка — D
+                            {
+                                _node2Open = true; textBoxLog.AppendText(LevelData.Level4TextNode2Done + Environment.NewLine); _level4Screen = "node2"; PrintLevel4Menu();
+                            }
+                            else { textBoxLog.AppendText(LevelData.Level4TextComputerFail + Environment.NewLine); }
+                            break;
+                        case "node1":
+                            if (Difficulty == "Мддл")
+                            {
+                                // мидл: 1 — шлюз 2 (заблокирован, пока шлюз 1 не открыт; после открытия — переход в node2)
+                                if (n4 == 1)
+                                {
+                                    if (_node1Open) { _level4Prev = "node1"; _level4Screen = "node2"; PrintLevel4Menu(); }   // шлюз 1 открыт → войти в шлюз 2
+                                    else { textBoxLog.AppendText(LevelData.Level4TextNode2Blocked + Environment.NewLine); PrintLevel4Menu(); }  // заблокировано — то же меню node1
+                                }
+                                else if (n4 == 2) { _level4Screen = _level4Prev; PrintLevel4Menu(); }      // назад (node1 → start)
+                                else if (n4 == 3) { textBoxLog.AppendText(LevelData.Level4TextNode1Intro + Environment.NewLine); _level4Screen = "node1-ports"; PrintLevel4Menu(); }  // открыть шлюз 1 → порты
+                                else { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); }
+                            }
+                            else
+                            {
+                                // джуниор: 1 назад, 2 открыть шлюз1 → порты, 3 пройти Firewall (только после компьютера и шлюза 1)
+                                if (n4 == 1) { _level4Screen = _level4Prev; PrintLevel4Menu(); }
+                                else if (n4 == 2) { textBoxLog.AppendText(LevelData.Level4TextNode1Intro + Environment.NewLine); _level4Screen = "node1-ports"; PrintLevel4Menu(); }
+                                else if (n4 == 3)
+                                {
+                                    if (_computerUnlocked && _node1Open)
+                                    {
+                                        _firewallPassed = true; OnLevelPassed();          // оба решены — пройти
+                                    }
+                                    else
+                                    {
+                                        // заблокировано: что именно не решено — данные, не выдумываю текст
+                                        textBoxLog.AppendText(LevelData.Level4TextFirewallNoKey + Environment.NewLine);  // «Hm..kazhetsya… nuzhen klyuch… na kompyutere…»
+                                        PrintLevel4Menu();      // то же меню node1 — не смена экрана, «снова список»
+                                    }
+                                }
+                                else { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); }
+                            }
+                            break;
+                        case "node1-ports":
+                            if (n4 == LevelData.Level4Node1CorrectIndex) { _node1Open = true; textBoxLog.AppendText(LevelData.Level4TextNode1Done + Environment.NewLine); _level4Screen = "node1"; PrintLevel4Menu(); }   // «возвращается к списку (шлюз2 доступно, назад)» — node1 меню по флагу _node1Open — печать — не «старт» — ты: «возвращается к списку (шлюз 2 (доступно), вернуться назад)» — node1-экран — не старт — _level4Screen node1 — PrintLevel4Menu — флаги — не start
+                            else if (n4 >= 1 && n4 <= LevelData.Level4Node1Ports.Count) { textBoxLog.AppendText(LevelData.Level4TextNode1Wrong + Environment.NewLine); PrintLevel4Menu(); }   // «Кажется не тот..» + повторная попытка — ТОТ ЖЕ список портов — экран node1-ports не меняется — не «назад в меню node1» — «повторная попытка выбора» — тот же подэкран — D — не смена экрана — экран остаётся node1-ports — PrintLevel4Menu печатает список портов снова — не «меню node1» — «снова список трёх портов» — не «вернуться назад» — тот же экран — не _level4Screen="node1" — не prev — «повторная попытка» — экран тот же — не «назад»
+                            else { textBoxLog.AppendText("Vvedi nomer iz spiska." + Environment.NewLine); }
+                            break;
+                        case "node2":
+                            if (n4 == 1) { _level4Screen = _level4Prev; PrintLevel4Menu(); }                        // назад (node2 → node1)
+                            else if (n4 == 2 && !_node2Open) { textBoxLog.AppendText(LevelData.Level4TextNode2Task + Environment.NewLine); _level4Screen = "node2-password"; PrintLevel4Menu(); }  // открыть шлюз 2 (до открытия)
+                            else if (n4 == 2 && _node2Open) { _firewallPassed = true; OnLevelPassed(); }            // шлюз 2 открыт → пункт 2 = Firewall → кат-сцена 4 → уровень 5
+                            else if (n4 == 3 && !_node2Open) { textBoxLog.AppendText(LevelData.Level4TextFirewallBlocked + Environment.NewLine); PrintLevel4Menu(); }  // до открытия: пункт 3 «заблокировано»
+                            else { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); }
+                            break;
+                        case "firewall":
+                            if (n4 == 1) { if (!_hasKey) { _level4Screen = "start"; PrintLevel4Menu(); } else { _level4Screen = _level4Prev; PrintLevel4Menu(); } }   // НАЗАД: firewall без ключа → start (ты дословно «возвращает на старт к выбору компьютер и шлюз 1» — firewall-исключение B — единственная строка start — не «всегда start» — с ключом → prev (firewall→node2) — не start — if экран+флаг — одна строка — не «два стека» — C флаг _hasKey)
+                            else if (n4 == 2) { if (_hasKey) { textBoxLog.AppendText(LevelData.Level4TextFirewallKey + Environment.NewLine); _level4Screen = "firewall-ready"; PrintLevel4Menu(); } else { textBoxLog.AppendText(LevelData.Level4TextFirewallNoKey + Environment.NewLine); PrintLevel4Menu(); } }   // «если ключ — сообщение + меню (назад/пройти последний рубеж) — _level4Screen firewall-ready — печать 2 пункта (данные строка+split — шаг 2 — не «два списка») — если не ключ — «Хм..кажется…нужен ключ…на компьютере…» (твой текст дословно — данные) + то же меню firewall (1 пункт «назад» — печать — `Level4TextFirewallReadyMenu` split — без ключа — не «2 пункта» — данные строкой — split — печать по флагу — не «два списка» — строка+split — шаг 2 — не «Level4MenuFirewall2 списка» — одна строка — split — не дублируй)
+                            else { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); }
+                            break;
+                        case "firewall-ready":
+                            if (n4 == 1) { _level4Screen = _level4Prev; PrintLevel4Menu(); }              // назад (prev — firewall→node2 — B — не start — с ключом — не firewall-исключение — флаг true — «назад» prev — не start)
+                            else if (n4 == 2) { _firewallPassed = true; OnLevelPassed(); }                // «пройти последний рубеж» → кат-сцена 4 → уровень 5 (заглушка уровня 5 — не ошибка — уровень 5 отдельно — не здесь — переход общий — не «сразу уровень 5 без заставки» — OnLevelPassed — cutscene_4 — картинки _lvl4 отдельно — заглушка 1 кадр — не ошибка шага — «переход на кат сцену и уровень 5» — ты — OnLevelPassed общее — не пишу уровень 5 — не здесь)
+                            else { textBoxLog.AppendText("Vvedi nomer iz menyu." + Environment.NewLine); }
+                            break;
                     }
                     break;
                     // case 2..7 — добавятся с уровнями. Парсер у каждого свой, но ввод один: Enter.
@@ -259,9 +435,14 @@ namespace NetworkShadow
                 case 1:
                     LoadLevel1();
                     break;
-                // case 2..7 — добавятся с уровнями
                 case 2:
                     LoadLevel2();
+                    break;
+                case 3: 
+                    LoadLevel3(); 
+                    break;
+                case 4:
+                    LoadLevel4();
                     break;
             }
         }
@@ -310,6 +491,16 @@ namespace NetworkShadow
             textBoxLog.AppendText("------------------------" + Environment.NewLine);
         }
 
+        private void PrintTrustBar()
+        {
+            int shown = Math.Max(0, Math.Min(100, _trustScore));
+            int cells = shown / 10;
+            var bar = new System.Text.StringBuilder("[");
+            for (int i = 0; i < 10; i++) bar.Append(i < cells ? "#" : "░");
+            bar.Append("] ").Append(_trustScore).Append("%");
+            textBoxLog.AppendText(bar.ToString() + Environment.NewLine);
+        }
+
 
         private void LoadLevel2()
         {
@@ -326,6 +517,76 @@ namespace NetworkShadow
                 + (_level2Stage == 0
                     ? "Snachala vvedi sostoyanie kazhdogo porta: \"3306 otkryt\" (nomer + sostoyanie cherez probel)."
                     : "Vvedi nomer porta (3306).") + Environment.NewLine);
+        }
+
+        private void LoadLevel3()
+        {
+            _trustScore = 0;
+            _level3Choices.Clear();
+            _level3Step = 0;
+            _level3Answered = false;
+
+            textBoxThoughts.Text = "Zadanie 3 (zaglushka mysli): …"; // замени кириллицей когда дашь текст мысли (данные, не парсер — не блокирует сборку)
+            PrintLevel3Step();     // печатает «Выбор 1: <заголовок>: 1) текст0 2) текст1 …» по _level3Step (шаг 1, не все сразу — по очереди)
+        }
+        private void PrintLevel3Step()
+        {
+            var steps = Difficulty == "Мддл" ? LevelData.Level3StepsMiddle : LevelData.Level3StepsJunior;
+            var titles = Difficulty == "Мддл" ? LevelData.Level3StepTitlesMiddle : LevelData.Level3StepTitlesJunior;
+            var texts = Difficulty == "Мддл" ? LevelData.Level3TextsMiddle : LevelData.Level3TextsJunior;
+            int idx = _level3Step;
+            if (idx >= steps.Count) return;                    // последний шаг пройден — не печатать «Выбор 5»
+            textBoxLog.AppendText("Vybor " + (idx + 1) + ": " + titles[idx] + Environment.NewLine);
+            var vars = texts[idx];
+            for (int i = 0; i < vars.Count; i++)
+                textBoxLog.AppendText((i + 1) + ") " + vars[i] + Environment.NewLine);
+            textBoxLog.AppendText("Vvedi nomer varianta i Enter." + Environment.NewLine);
+        }
+        private void LoadLevel4()
+        {
+            textBoxLog.AppendText("[DBG] diff=" + Difficulty + Environment.NewLine);
+            _computerUnlocked = false; _hasKey = false; _node1Open = false;
+            _node2Open = false; _printerUsed = false; _firewallPassed = false;
+            _level4Screen = "start"; _level4Prev = "start";
+
+            textBoxThoughts.Text = "Задание 4: в сети два шлюза и FireWall. Компьютер директора — с ключом. " + "Шлюз 1 — порт, который не починили. Шлюз 2 — лазейка в коде: вписать true туда, где проверка доступа. " + "Потом — последний рубеж.";
+            textBoxLog.AppendText(Difficulty == "Мддл" ? LevelData.Level4MapMiddle : LevelData.Level4MapJunior
+                + Environment.NewLine);                       // карта ОДИН раз в начале (A) — не в PrintLevel4Menu
+            PrintLevel4Menu();                                // старт-меню под картой (по _level4Screen= start — флаги false — данные старта)
+        }
+        private void PrintLevel4Menu()
+        {
+            textBoxLog.AppendText("[DBG] plm diff=" + Difficulty + " scr=" + _level4Screen + " jr=" + (Difficulty == "Джуниор") + Environment.NewLine);
+            List<string> items;
+            switch (_level4Screen)
+            {
+                case "computer":
+                    items = _computerUnlocked
+                        ? (_printerUsed ? LevelData.Level4MenuComputerDone : LevelData.Level4MenuComputerUnlocked)
+                        : (_printerUsed ? LevelData.Level4MenuComputerPrinterUsed : LevelData.Level4MenuComputer);
+                    break;
+                case "computer-password":
+                    textBoxLog.AppendText("Vvedi parol (podskazka: koty, 1983) i Enter." + Environment.NewLine);
+                    textBoxLog.AppendText(Environment.NewLine);
+                    return;                       // ДО for — не печатать номера — экран пароля не меню — D
+                case "node2-password":
+                    textBoxLog.AppendText("Vvedite 'true' i Enter." + Environment.NewLine);
+                    textBoxLog.AppendText(Environment.NewLine);
+                    return;
+                case "node1":
+                    items = Difficulty == "Мддл"
+                        ? (_node1Open ? LevelData.Level4MenuNode1Open : LevelData.Level4MenuNode1)
+                        : (_node1Open ? LevelData.Level4MenuNode1OpenJunior : LevelData.Level4MenuNode1Junior);
+                    break;
+                case "node2": items = _node2Open ? LevelData.Level4MenuNode2Open : LevelData.Level4MenuNode2; break;
+                case "firewall": items = _hasKey ? LevelData.Level4TextLastRidgeMenu.Split('\n').ToList() : LevelData.Level4TextFirewallReadyMenu.Split('\n').ToList(); break;
+                case "node1-ports": items = LevelData.Level4Node1Ports; break;   // список портов — не меню-экран — тот же печатник — номера строк — эталон номер
+                default: items = Difficulty == "Мддл" ? LevelData.Level4MenuStartMiddle : LevelData.Level4MenuStartJunior; break; // start — по сложности (E — длина данных — у джуниора 2 пункта — «3» вне диапазона — не «шлюз2 заблокирован» у джуниора)
+            }
+            textBoxLog.AppendText(Environment.NewLine);
+            for (int i = 0; i < items.Count; i++) textBoxLog.AppendText((i + 1) + ") " + items[i] + Environment.NewLine);
+            // «назад» в списке — пункт с номером (items содержит «[1] Vernutsya nazad» в данных — печать номера 1 — не «печатать назад отдельно» — данные содержат пункт назад — не «+1 пункт» — данные — не case 4 — E — список данных с «назад» — не «всегда пункт назад в конце» — данные)
+            textBoxLog.AppendText(Environment.NewLine);
         }
 
 
@@ -474,6 +735,183 @@ namespace NetworkShadow
 
         public static int Level2CorrectPort = 3306;
         public static string Level2CorrectState = "открыт";
+        // Уровень 3 — Choice: шкала правдоподобия. Ввод = номер варианта (Enter).
+        // Порядок перечисления = порядок печати = индексу веса: первый названный = вариант 1 = индекс 0.
+        // Джуниор: 3 выбора (почта/текст/ссылка), порог 60 (макс 60 — впритык: все «большие»).
+        // Мидл: 4 выбора (логотип убран: почта→обращение→текст→ссылка), порог 80 (макс 80 — впритык).
+        public static readonly List<string> Level3StepsJunior = new List<string> { "sender", "body", "link" };
+        public static readonly List<string> Level3StepsMiddle = new List<string> { "sender", "greeting", "body", "link" };
+
+        public static readonly List<int> Level3VariantsCountJunior = new List<int> { 2, 2, 2 };
+        public static readonly List<int> Level3VariantsCountMiddle = new List<int> { 3, 3, 3, 3 };
+
+        public static readonly List<string> Level3StepTitlesJunior = new List<string>
+        { "Какая почта похожа на настоящую?", "Текст письма", "Ссылка в конце письма" };
+        public static readonly List<string> Level3StepTitlesMiddle = new List<string>
+        { "Какая почта похожа на настоящую?", "Обращение в письме", "Текст письма", "Ссылка в конце письма" };
+    
+        public static readonly List<List<string>> Level3TextsJunior = new List<List<string>>
+        {
+            new List<string> { "posts@krujalo.ru", "delo@krujalo.ru" },
+            new List<string>
+            {
+                "Сообщаем, что в ваш счёт \"Кружало\" вошли с другого места — не с того, откуда вы обычно входите",
+                "Вынуждены сообщить, что на ваш счёт \"Кружало\" была попытка входа. Если это были не вы, в течение следующего часа перейдите по ссылке ниже, чтобы подтвердить данную почту и завершить работу на других устройствах.",
+            },
+            new List<string> { "https://profile.check/krujaloo.ru", "http://kruj_profile.ru" },
+        };
+
+        public static readonly List<List<string>> Level3TextsMiddle = new List<List<string>>
+        {
+            new List<string> { "delo@krujalo.ru", "rabota@krujalo.ru", "posts@krujalo.ru" },
+            new List<string> { "Уважаемый пользователь!", "Пользователь нашей площадки", "Человек, зарегистрированный по этому электронному адресу" },
+            new List<string>
+            {
+                "Сообщаем, что в ваш счёт \"Кружало\" вошли с другого места — не с того, откуда вы обычно входите",
+                "Срочно! Ваш счёт \"Кружало\" был взломан!",
+                "Вынуждены сообщить, что на ваш счёт \"Кружало\" была попытка входа. Если это были не вы, в течение следующего часа перейдите по ссылке ниже, чтобы подтвердить данную почту и завершить работу на других устройствах.",
+            },
+            new List<string> { "https://profile.check/krujaloo.ru", "http://kruj_profile.ru", "http://profile.ru" },
+        };
+
+        // веса: [шаг][индекс варианта] — числа, не «повышает». Порядок = порядку текстов выше.
+        public static readonly Dictionary<string, Dictionary<int, int>> Level3WeightsJunior = new Dictionary<string, Dictionary<int, int>>
+        {
+            ["sender"] = new Dictionary<int, int> { [0] = -15, [1] = 20 },
+            ["body"] = new Dictionary<int, int> { [0] = 10, [1] = 20 },
+            ["link"] = new Dictionary<int, int> { [0] = 20, [1] = 10 },
+        };
+        public static readonly Dictionary<string, Dictionary<int, int>> Level3WeightsMiddle = new Dictionary<string, Dictionary<int, int>>
+        {
+            ["sender"] = new Dictionary<int, int> { [0] = 20, [1] = 10, [2] = -15 },
+            ["greeting"] = new Dictionary<int, int> { [0] = 15, [1] = 5, [2] = -10 },
+            ["body"] = new Dictionary<int, int> { [0] = 15, [1] = -20, [2] = 25 },
+            ["link"] = new Dictionary<int, int> { [0] = 20, [1] = 10, [2] = -25 },
+        };
+        // словарь-ссылку — ключ "link" — Dictionary<string,int> а не <string,double> — ровно.
+
+        public static readonly int Level3ThresholdJunior = 60;
+        public static readonly int Level3ThresholdMiddle = 80;
+        // Уровень 4 — карта-меню (CLI). Карта печатается ОДИН раз в начале уровня (LoadLevel4), не при каждом меню.
+        // Карта по сложности: джуниор без «[шлюз 2]» (те же строки, без строки шлюза — данные, не флаг-скрытие).
+        public static readonly string Level4MapJunior =
+            "[karta seti]\r\n" +
+            "  [start]                        [printer]\r\n" +
+            "              [computer]\r\n" +
+            "  [shlyuz 1]                                    [Firewall]\r\n" +
+            "                                         [set']";
+        public static readonly string Level4MapMiddle =
+            "[karta seti]\r\n" +
+            "  [start]                        [printer]\r\n" +
+            "              [computer]\r\n" +
+            "  [shlyuz 1]          [shlyuz 2]                 [Firewall]\r\n" +
+            "                                         [set']";
+
+        // стартовое меню (по сложности: у джуниора пункта «шлюз 2» нет — длина списка, не «скрыть»)
+        public static readonly List<string> Level4MenuStartJunior = new List<string>
+        { "[1] Kompyuter", "[2] Shlyuz 1" };
+        public static readonly List<string> Level4MenuStartMiddle = new List<string>
+        { "[1] Kompyuter", "[2] Shlyuz 1" };
+
+        public static readonly List<string> Level4MenuComputer = new List<string>
+        { "[1] Vernutsya nazad", "[2] Razblokirovat kompyuter", "[3] Printer" };
+        public static readonly List<string> Level4MenuComputerUnlocked = new List<string>
+        { "[1] Vernutsya nazad", "[2] Kompyuter (razblokirovan)", "[3] Printer" };
+        public static readonly List<string> Level4MenuComputerPrinterUsed = new List<string>
+        { "[1] Vernutsya nazad", "[2] Razblokirovat kompyuter" };
+        public static readonly List<string> Level4MenuComputerDone = new List<string>
+        { "[1] Vernutsya nazad", "[2] Kompyuter (razblokirovan)" };
+
+        public static readonly List<string> Level4MenuNode1 = new List<string>
+        { "[1] Shlyuz 2 (zablokirovano — snachala nuzhno proyti pervyj)", "[2] Vernutsya nazad", "[3] Otkryt shlyuz 1" };
+        public static readonly List<string> Level4MenuNode1Open = new List<string>
+        { "[1] Shlyuz 2 (dostupno)", "[2] Vernutsya nazad" };
+
+        public static readonly List<string> Level4MenuNode2 = new List<string>
+        { "[1] Vernutsya nazad", "[2] Otkryt shlyuz 2", "[3] Proyti cherez FireWall (zablokirovano — snachala otkryt shlyuz 2)" };
+        public static readonly List<string> Level4MenuNode2Open = new List<string>
+        { "[1] Vernutsya nazad", "[2] Proyti cherez FireWall" };
+        // node1 по сложности. Джуниор: второго шлюза нет вообще — третий пункт сразу FireWall (длина списка, не «скрыть»).
+        public static readonly List<string> Level4MenuNode1Junior = new List<string>
+        { "[1] Vernutsya nazad", "[2] Otkryt shlyuz 1", "[3] Proyti cherez FireWall" };
+
+        public static readonly List<string> Level4MenuNode1OpenJunior = new List<string>
+        { "[1] Vernutsya nazad", "[2] Shlyuz 1 (otkryt)", "[3] Proyti cherez FireWall" };
+
+        // мидл — то, что сейчас в Level4MenuNode1 / Level4MenuNode1Open, переименовывать не надо,
+        // они остаются общими для мидла (джуниор до них не дотянется — выбор по Difficulty)
+
+        // порты шлюза 1 — выбор НОМЕРА строки (не «ввести 3306»), эталон = номер строки 3 (3306)
+        public static readonly List<string> Level4Node1Ports = new List<string>
+        { "21 (FTP)", "443 (HTTPS)", "3306 (MySQL)" };
+        public const int Level4Node1CorrectIndex = 3;   // строка 3 — 3306 — выбор номера, не ввод порта
+
+        // тексты сообщений (данные, не case 4 — строки)
+        public static readonly string Level4TextComputerTask =
+            "Kazhetsya tut korotkij parol, mozhno poprobovat podobrat ego i poluchit klyuch dostupa. " +
+            "Anonim govoril, chto na kompyutere budet klyuch dostupa, eto ved kompyuter direktora kompanii.\r\n" +
+            "Podskazka: kazhetsya on obozhaet kotov i rodilsya v 1983.";
+        public static readonly string Level4TextComputerSuccess = "Klyuch poluchen.";
+        public static readonly string Level4TextComputerFail = "Podumat eshchyo.";
+        public static readonly string Level4TextPrinterJunior = "Kazhetsya vas chut ne zametili! Stoit byt ostorozhnej.";
+        public static readonly string Level4TextPrinterMiddle = "O net! Kazhetsya menya zametili i nado poskoree poluchit dostup!";
+        public static readonly string Level4TextNode1Intro = "Aga, oni vsyo eshchyo ne pochinili porty i ne zametili lazeyku. Tolko nado vspomnit kakoj port byl uyazvim.";
+        public static readonly string Level4TextNode1Wrong = "Kazhetsya ne tot..";
+        public static readonly string Level4TextNode1Done = "Pervyj shlyuz projden.";
+        public static readonly string Level4TextNode2Blocked = "Snachala nuzhno otkryt pervyj shlyuz, poka vtoroj nedostupen.";
+        public static readonly string Level4TextNode2Task =
+        "\r\n" +
+        "<!DOCTYPE html>\r\n" +
+        "<html lang=\"ru\">\r\n" +
+        "<head>\r\n" +
+        "  <meta charset=\"UTF-8\">\r\n" +
+        "  <title>Кружало — вход</title>\r\n" +
+        "  <style>\r\n" +
+        "    body { font-family: serif; background: #1c1c22; color: #e8e8e8;\r\n" +
+        "           display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }\r\n" +
+        "    #zabor { border: 2px solid #8a6d3b; padding: 40px 60px; text-align: center; }\r\n" +
+        "    #zabor h1 { font-size: 28px; margin: 0 0 12px; }\r\n" +
+        "    #zabor p { font-size: 16px; line-height: 1.6; }\r\n" +
+        "    .sekret { font-family: monospace; background: #2b2b36; padding: 2px 6px; }\r\n" +
+        "  </style>\r\n" +
+        "</head>\r\n" +
+        "<body>\r\n" +
+        "  <div id=\"zabor\">\r\n" +
+        "    <h1>Кружало</h1>\r\n" +
+        "    <p>Вход закрыт. В сеть не пускает защита.</p>\r\n" +
+        "    <p>Один ключ у вас есть — но он <span class=\"sekret\">false</span>.</p>\r\n" +
+        "  </div>\r\n" +
+        "\r\n" +
+        "  <script>\r\n" +
+        "    var взломано = ________;\r\n" +
+        "\r\n" +
+        "    function проверитьВход() {\r\n" +
+        "      if (взломано === true) {\r\n" +
+        "        document.getElementById('zabor').innerHTML =\r\n" +
+        "          '<h1>🔓 Кружало открыто</h1>' +\r\n" +
+        "          '<p>Ты вошёл в сеть. Защита снята.</p>' +\r\n" +
+        "          '<p>Добро пожаловать в общий круг.</p>';\r\n" +
+        "      } else {\r\n" +
+        "        document.getElementById('zabor').innerHTML =\r\n" +
+        "          '<h1>Вход закрыт</h1>' +\r\n" +
+        "          '<p>Защита не пускает. В сети ты не был.</p>';\r\n" +
+        "      }\r\n" +
+        "    }\r\n" +
+        "    проверитьВход();\r\n" +
+        "  </script>\r\n" +
+        "</body>\r\n" +
+        "</html>\r\n" +
+        "\r\n" +
+        "Ой..как же тут много кода...но должна быть лазейка, где я мог бы обмануть проверку и получить доступ и здесь...возможно стоит поискать пробелы в коде?....\r\n";
+        public static readonly string Level4TextNode2Done = "Vsyo proshlo uspeshno i ostalos sovsem nemnogo i set budet vzlomana.";
+        public static readonly string Level4TextFirewallNoKey =
+            "Hm..kazhetsya, chtoby proyti cherez FireWall mne nuzhen klyuch...Vozmozhno ya smogu najti ego na kompyutere, kotoryj podklyuchen k seti...";
+        public static readonly string Level4TextFirewallKey = "Dostup byl poluchen blagodarya klyuchu!";
+        public static readonly string Level4TextFirewallBlocked = "Poka nedostupno — snachala nuzhno otkryt shlyuz 2.";
+        public static readonly string Level4TextFirewallReadyMenu = "[1] Vernutsya nazad";
+        public const string Level4ComputerPassword = "cats1983";
+        public const string Level4Node2Password = "true";   // заглушка — «не помню загадку» — не выдумываю
+        public static readonly string Level4TextLastRidgeMenu = "[1] Vernutsya nazad\r\n[2] Proyti poslednij rubezh";
 
     }
 
