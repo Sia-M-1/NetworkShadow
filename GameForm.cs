@@ -25,6 +25,9 @@ namespace NetworkShadow
         // CheckLevel1 читает позиции отсюда после 4-го Enter'а. Локальное — «1234» вернётся.
         private List<(string Id, string Text)> _shownCandidates = new List<(string, string)>();
         private bool _level1Answered;
+        private readonly Dictionary<int, string> _middleStates = new Dictionary<int, string>();
+        private readonly HashSet<int> _juniorChecked = new HashSet<int>();
+        private int _level2Stage;
 
         // ---------- конструкторы ----------
         public GameForm() : this("Джуниор", 1) { }   // старый вызов не падает
@@ -128,7 +131,64 @@ namespace NetworkShadow
                         CheckLevel1();
                     }
                     break;
-
+                case 2:
+                    if (_level2Stage == 0)
+                    {
+                        var parts = raw.Split(' ');
+                        if (parts.Length != 2 || !int.TryParse(parts[0], out int p)
+                            || !LevelData.Level2PortsMiddle.Any(t => t.Port == p)
+                            || (parts[1] != "открыт" && parts[1] != "закрыт"))
+                        {
+                            textBoxLog.AppendText("Vvedi: nomer porta + sostoyanie (\"3306 otkryt\")." + Environment.NewLine);
+                            return;
+                        }
+                        if (p == LevelData.Level2CorrectPort && parts[1] == LevelData.Level2CorrectState)
+                        {
+                            _middleStates[p] = parts[1];
+                            textBoxLog.AppendText(LevelData.Level2Comment(p) + Environment.NewLine);
+                        }
+                        else if (p == LevelData.Level2CorrectPort)
+                        {
+                            textBoxLog.AppendText("Kazhetsya etot port ne podoydet, nado prismotretsya k drugim…" + Environment.NewLine);
+                            return;
+                        }
+                        else
+                        {
+                            _middleStates[p] = parts[1];
+                            textBoxLog.AppendText(LevelData.Level2Comment(p) + Environment.NewLine);
+                        }
+                        PrintPortTable();
+                        if (_middleStates.Count == LevelData.Level2PortsMiddle.Count)
+                        {
+                            _level2Stage = 1;
+                            textBoxLog.AppendText("Teper vvedi konkretnyj port (3306)." + Environment.NewLine);
+                        }
+                    }
+                    else
+                    {
+                        if (!int.TryParse(raw, out int chosen) || chosen < 1)
+                        {
+                            textBoxLog.AppendText("Vvedi nomer porta." + Environment.NewLine);
+                            return;
+                        }
+                        if (_juniorChecked.Contains(chosen) && Difficulty != "Мддл")
+                        {
+                            textBoxLog.AppendText("Uzhe proveryal etot port." + Environment.NewLine);
+                            return;
+                        }
+                        if (Difficulty != "Мддл")
+                            _juniorChecked.Add(chosen);
+                        if (chosen == LevelData.Level2CorrectPort)
+                        {
+                            textBoxLog.AppendText("Verno. Perehod k zadaniyu 3…" + Environment.NewLine);
+                            OnLevelPassed();
+                        }
+                        else
+                        {
+                            textBoxLog.AppendText("Kazhetsya etot port ne podoydet, nado prismotretsya k drugim…" + Environment.NewLine);
+                        }
+                    }
+                    break;
                     // case 2..7 — добавятся с уровнями. Парсер у каждого свой, но ввод один: Enter.
             }
         }
@@ -159,10 +219,22 @@ namespace NetworkShadow
         // ---------- переход уровня (общий для всех уровней) ----------
         private void OnLevelPassed()
         {
-            // после кат-сцены — следующий уровень того же класса.
-            // (уровень 7 ведёт не сюда — см. case 7; здесь общий путь 1..6)
-            Hide();
-            new GameForm(Difficulty, Level + 1).Show();
+            HideGameUiForCutscene();
+            using (var cutscene = new CutsceneForm("cutscene_" + Level))
+            {
+                if (cutscene.ShowDialog(this) == DialogResult.OK)
+                {
+                    ShowGameUiAfterCutscene();
+                    Hide();
+                    new GameForm(Difficulty, Level + 1).Show();
+                }
+                else
+                {
+                    ShowGameUiAfterCutscene();
+                    Hide();
+                    new GameForm(Difficulty, Level + 1).Show();
+                }
+            }
         }
 
         // ---------- загрузка уровня ----------
@@ -173,6 +245,7 @@ namespace NetworkShadow
             textBoxLog.Clear();
             _enteredNumbers.Clear();
             _shownCandidates = new List<(string, string)>();
+
 
             // цвет по СЮЖЕТУ (граница 1-4 / 5-7), не по сложности.
             // ДО печати текста: ForeColor действует на весь текст контрола.
@@ -186,7 +259,10 @@ namespace NetworkShadow
                 case 1:
                     LoadLevel1();
                     break;
-                    // case 2..7 — добавятся с уровнями
+                // case 2..7 — добавятся с уровнями
+                case 2:
+                    LoadLevel2();
+                    break;
             }
         }
 
@@ -215,6 +291,43 @@ namespace NetworkShadow
                 textBoxLog.AppendText((i + 1) + ") " + _shownCandidates[i].Text + Environment.NewLine);
             textBoxLog.AppendText(Environment.NewLine + "Vvedi nomera 4 vernyh testov (po odnomu na Enter)." + Environment.NewLine);
         }
+
+        private void PrintPortTable()
+        {
+            textBoxLog.AppendText("---- tablica portov ----" + Environment.NewLine);
+            if (Difficulty == "Мддл")
+            {
+                foreach (var (port, service) in LevelData.Level2PortsMiddle)
+                    textBoxLog.AppendText(
+                        (port) + "  " + service + "  "
+                        + (_middleStates.TryGetValue(port, out var st) ? st : "[ ]") + Environment.NewLine);
+            }
+            else
+            {
+                foreach (var (port, service, state) in LevelData.Level2PortsJunior)
+                    textBoxLog.AppendText(port + "  " + service + "  " + state + Environment.NewLine);
+            }
+            textBoxLog.AppendText("------------------------" + Environment.NewLine);
+        }
+
+
+        private void LoadLevel2()
+        {
+            _level2Stage = Difficulty == "Мддл" ? 0 : 1;
+            _middleStates.Clear();
+            _juniorChecked.Clear();
+
+            textBoxThoughts.Text = Difficulty == "Мддл"
+                ? "Так так...Макс говорил, что за каким-то портов не досмотрели...но какой именно? Сначала надо узнать их состояние...А потом уже выберу где уязвимость..."
+                : "Так так так...Макс говорил, что один из этих портов не прикрыт..ну вариантов не так много...Надо только выбрать какой...";
+
+            PrintPortTable();
+            textBoxLog.AppendText(Environment.NewLine
+                + (_level2Stage == 0
+                    ? "Snachala vvedi sostoyanie kazhdogo porta: \"3306 otkryt\" (nomer + sostoyanie cherez probel)."
+                    : "Vvedi nomer porta (3306).") + Environment.NewLine);
+        }
+
 
         // ---------- стрелка: панель подтверждения (код из прошлого ответа, тут написан) ----------
         private void buttonBack_Click(object sender, EventArgs e)
@@ -326,6 +439,42 @@ namespace NetworkShadow
             ("test_digits_only",      "def test_digits_only(): assert not validate_password(\"1234\")"),
             ("test_space_in_password","def test_space_in_password(): assert not validate_password(\"aB1! \")"),
         };
+
+        // Уровень 2: порт — служба — (состояние). Эталон один: 3306 / MySQL / открыт.
+        public static readonly List<(int Port, string Service, string StateJunior)> Level2PortsJunior = new List<(int, string, string)>
+        {
+            (21,   "FTP",   "закрыт"),
+            (22,   "SSH",   "закрыт"),
+            (3306, "MySQL", "открыт"),
+            (25,   "SMTP",  "закрыт"),
+            (3389, "RDP",   "закрыт"),
+            (5900, "VNC",   "закрыт"),
+        };
+
+        public static readonly List<(int Port, string Service)> Level2PortsMiddle = new List<(int, string)>
+        {
+            (21,   "FTP"),
+            (22,   "SSH"),
+            (80,   "HTTP"),
+            (443,  "HTTPS"),
+            (3306, "MySQL"),
+            (25,   "SMTP"),
+            (3389, "RDP"),
+            (5900, "VNC"),
+        };
+
+        // комментарий после проверки порта (столбец 4 из плана), по номеру порта
+        public static string Level2Comment(int port)
+        {
+            if (port == 443) return "Kazhetsya tut dostup zashchishchyon, cherez nego zayti ne vydet…";
+            if (port == 3306) return "Tut baza — k ney i shli.";
+            if (port == 22) return "Udalenka, versiya starovata — no ne faktor.";
+            return "Provereno. Zapisi net.";
+        }
+
+        public static int Level2CorrectPort = 3306;
+        public static string Level2CorrectState = "открыт";
+
     }
 
     // ---------- сохранения: 3 файла, «первый свободный → слот 1», без даты ----------
