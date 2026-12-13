@@ -57,9 +57,9 @@ namespace NetworkShadow
             textBoxThoughts.ForeColor = Color.Violet;   // Сменится в LoadLevel по уровню
             textBoxLog.ForeColor = Color.Violet;
             textBoxInput.ForeColor = Color.Violet;
-            textBoxThoughts.Font = new Font("Consolas", 10);
-            textBoxLog.Font = new Font("Consolas", 10);
-            textBoxInput.Font = new Font("Consolas", 10);
+            textBoxThoughts.Font = new Font("Courier New", 14);
+            textBoxLog.Font = new Font("Courier New", 14);
+            textBoxInput.Font = new Font("Courier New", 14);
             textBoxInput.KeyDown += textBoxInput_KeyDown;
             // Стрелка и звук 
             SoundButton.Apply(buttonSound);
